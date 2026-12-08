@@ -11,6 +11,9 @@ permissions:
 jobs:
   release-docker:
     runs-on: ubuntu-latest
+    # Protected environment: limits publishing to v* tags, and the Docker Hub OIDC
+    # connection trusts only this environment's subject claim.
+    environment: release
     permissions:
       contents: read
       id-token: write # Docker Hub OIDC login
