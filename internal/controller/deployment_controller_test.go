@@ -9,6 +9,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	v1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -312,10 +313,12 @@ var _ = Describe("Deployment controller", func() {
 				return k8sClient.Delete(ctx, f)
 			}, timeout, interval).Should(Succeed())
 
-			Eventually(func() error {
-				f := &v1.Secret{}
-				return k8sClient.Get(ctx, secretKey, f)
-			}, timeout, interval).Should(Succeed())
+			Eventually(func() bool {
+				return errors.IsNotFound(k8sClient.Get(ctx, deploymentKey, &appsv1.Deployment{}))
+			}, timeout, interval).Should(BeTrue())
+			secret := &v1.Secret{}
+			Expect(k8sClient.Get(ctx, secretKey, secret)).Should(Succeed())
+			Expect(secret.OwnerReferences).Should(BeEmpty())
 		})
 
 		It("Should not delete secret created via deployment if it's used in another volume", func() {
@@ -341,6 +344,10 @@ var _ = Describe("Deployment controller", func() {
 							},
 							Spec: v1.PodSpec{
 								Volumes: []v1.Volume{
+									{
+										Name:         "tmp",
+										VolumeSource: v1.VolumeSource{EmptyDir: &v1.EmptyDirVolumeSource{}},
+									},
 									{
 										Name: anotherDeploymentKey.Name,
 										VolumeSource: v1.VolumeSource{
@@ -381,10 +388,51 @@ var _ = Describe("Deployment controller", func() {
 				return k8sClient.Delete(ctx, f)
 			}, timeout, interval).Should(Succeed())
 
-			Eventually(func() error {
-				f := &v1.Secret{}
-				return k8sClient.Get(ctx, secretKey, f)
-			}, timeout, interval).Should(Succeed())
+			Eventually(func() bool {
+				return errors.IsNotFound(k8sClient.Get(ctx, deploymentKey, &appsv1.Deployment{}))
+			}, timeout, interval).Should(BeTrue())
+			secret := &v1.Secret{}
+			Expect(k8sClient.Get(ctx, secretKey, secret)).Should(Succeed())
+			Expect(secret.OwnerReferences).Should(BeEmpty())
+		})
+
+		It("Should delete secret if the other deployment using it is already being deleted", func() {
+			By("Creating another deployment with the same annotations")
+			anotherDeployment := deploymentResource.DeepCopy()
+			anotherDeployment.ObjectMeta = metav1.ObjectMeta{
+				Name:        "other-deployment",
+				Namespace:   namespace,
+				Annotations: deploymentResource.Annotations,
+			}
+			Expect(k8sClient.Create(ctx, anotherDeployment)).Should(Succeed())
+			anotherDeploymentKey := client.ObjectKeyFromObject(anotherDeployment)
+			getFinalizers := func(key types.NamespacedName) func() []string {
+				return func() []string {
+					f := &appsv1.Deployment{}
+					_ = k8sClient.Get(ctx, key, f)
+					return f.Finalizers
+				}
+			}
+			Eventually(getFinalizers(anotherDeploymentKey), timeout, interval).Should(ContainElement(finalizer))
+
+			By("Deleting the first deployment in the foreground")
+			// envtest has no garbage collector, so the deployment stays until this finalizer is removed.
+			DeferCleanup(func() {
+				f := &appsv1.Deployment{}
+				Expect(k8sClient.Get(ctx, deploymentKey, f)).Should(Succeed())
+				f.Finalizers = nil
+				Expect(k8sClient.Update(ctx, f)).Should(Succeed())
+			})
+			Expect(k8sClient.Delete(ctx, deploymentResource, client.PropagationPolicy(metav1.DeletePropagationForeground))).Should(Succeed())
+			Eventually(getFinalizers(deploymentKey), timeout, interval).Should(Equal([]string{metav1.FinalizerDeleteDependents}))
+			Expect(k8sClient.Get(ctx, secretKey, &v1.Secret{})).Should(Succeed())
+
+			By("Deleting the other deployment")
+			Expect(k8sClient.Delete(ctx, anotherDeployment)).Should(Succeed())
+			Eventually(func() bool {
+				return errors.IsNotFound(k8sClient.Get(ctx, anotherDeploymentKey, &appsv1.Deployment{}))
+			}, timeout, interval).Should(BeTrue())
+			Expect(errors.IsNotFound(k8sClient.Get(ctx, secretKey, &v1.Secret{}))).Should(BeTrue())
 		})
 	})
 })
