@@ -4,13 +4,11 @@ import corev1 "k8s.io/api/core/v1"
 
 func AreVolumesUsingSecrets(volumes []corev1.Volume, secrets map[string]*corev1.Secret) bool {
 	for i := 0; i < len(volumes); i++ {
-		secret := IsVolumeUsingSecret(volumes[i], secrets)
-		secretProjection := IsVolumeUsingSecretProjection(volumes[i], secrets)
-		if secret == nil && secretProjection == nil {
-			return false
+		if IsVolumeUsingSecret(volumes[i], secrets) != nil || IsVolumeUsingSecretProjection(volumes[i], secrets) != nil {
+			return true
 		}
 	}
-	return len(volumes) > 0
+	return false
 }
 
 func AppendUpdatedVolumeSecrets(

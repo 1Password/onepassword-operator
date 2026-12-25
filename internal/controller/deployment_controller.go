@@ -163,8 +163,28 @@ func (r *DeploymentReconciler) cleanupKubernetesSecretForDeployment(ctx context.
 				return err
 			}
 		}
+		return nil
 	}
-	return nil
+	return r.releaseSecretOwnership(ctx, kubernetesSecret, deletedDeployment)
+}
+
+// releaseSecretOwnership drops the owner reference to the deleted deployment, so that Kubernetes
+// does not garbage collect a secret that other deployments still use.
+func (r *DeploymentReconciler) releaseSecretOwnership(ctx context.Context, secret *corev1.Secret, owner *appsv1.Deployment) error {
+	if err := r.Get(ctx, client.ObjectKeyFromObject(secret), secret); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	remaining := make([]metav1.OwnerReference, 0, len(secret.OwnerReferences))
+	for _, ref := range secret.OwnerReferences {
+		if ref.UID != owner.UID {
+			remaining = append(remaining, ref)
+		}
+	}
+	if len(remaining) == len(secret.OwnerReferences) {
+		return nil
+	}
+	secret.OwnerReferences = remaining
+	return r.Update(ctx, secret)
 }
 
 func (r *DeploymentReconciler) areMultipleDeploymentsUsingSecret(ctx context.Context, updatedSecrets map[string]*corev1.Secret, deletedDeployment appsv1.Deployment) (bool, error) {
@@ -180,7 +200,8 @@ func (r *DeploymentReconciler) areMultipleDeploymentsUsingSecret(ctx context.Con
 	}
 
 	for i := 0; i < len(deployments.Items); i++ {
-		if deployments.Items[i].Name != deletedDeployment.Name {
+		// A deployment that is being deleted too does not need the secret anymore.
+		if deployments.Items[i].Name != deletedDeployment.Name && deployments.Items[i].DeletionTimestamp.IsZero() {
 			if op.IsDeploymentUsingSecrets(&deployments.Items[i], updatedSecrets) {
 				return true, nil
 			}

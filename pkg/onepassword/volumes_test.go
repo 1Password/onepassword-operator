@@ -35,6 +35,32 @@ func TestAreVolmesUsingSecrets(t *testing.T) {
 	}
 }
 
+func TestAreVolumesUsingSecretsWithOtherVolumes(t *testing.T) {
+	secretNamesToSearch := map[string]*corev1.Secret{
+		"onepassword-database-secret": {},
+	}
+
+	configMapVolume := corev1.Volume{
+		Name:         "config",
+		VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{}},
+	}
+
+	secretVolumes := map[string]corev1.Volume{
+		"secret":    generateVolumes([]string{"onepassword-database-secret"})[0],
+		"projected": generateVolumesProjected([]string{"onepassword-database-secret"}),
+	}
+
+	for name, secretVolume := range secretVolumes {
+		if !AreVolumesUsingSecrets([]corev1.Volume{configMapVolume, secretVolume}, secretNamesToSearch) {
+			t.Errorf("Expected that the %s volume was using secrets but it was not detected.", name)
+		}
+	}
+
+	if AreVolumesUsingSecrets([]corev1.Volume{configMapVolume}, secretNamesToSearch) {
+		t.Errorf("Expected that volumes were not using secrets but they were detected.")
+	}
+}
+
 func TestAreVolumesNotUsingSecrets(t *testing.T) {
 	secretNamesToSearch := map[string]*corev1.Secret{
 		"onepassword-database-secret": {},
